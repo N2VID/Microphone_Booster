@@ -13,13 +13,16 @@ import logging.handlers
 import math
 import os
 import queue
+import re
 import subprocess
 import sys
 import threading
 import time
 import tkinter as tk
+import urllib.request
 import webbrowser
 import winreg
+from tkinter import font as tkfont
 from tkinter import messagebox, ttk
 
 import numpy as np
@@ -29,7 +32,7 @@ from PIL import Image, ImageDraw
 
 APP_NAME = "Microphone Booster"
 APP_TITLE = "Microphone Booster"
-APP_VERSION = "1.6.63"
+APP_VERSION = "1.6.84"
 
 # --------------------------------------------------------------------------
 # ترجمه‌ها
@@ -82,6 +85,14 @@ UI_TEXT = {
         "must be installed once.",
     ),
     "about_version": ("نسخه {}", "Version {}"),
+    "btn_check_update": ("چک آپدیت", "Check for Updates"),
+    "checking_update": ("در حال بررسی آپدیت...", "Checking for updates..."),
+    "update_available": ("آپدیت جدیدی موجود است", "A new update is available"),
+    "update_available_version": ("نسخه جدید: {}", "New version: {}"),
+    "btn_update_close": ("خروج", "Close"),
+    "btn_update_download": ("رفتن به صفحه دانلود", "Go to Download Page"),
+    "update_up_to_date": ("نرم افزار به‌روز است. نسخه فعلی: {}", "You are up to date. Current version: {}"),
+    "update_error": ("بررسی آپدیت ناموفق بود.", "Could not check for updates."),
     "close": ("بستن", "Close"),
 }
 
@@ -249,6 +260,42 @@ def set_startup(enabled):
     except OSError:
         log_exc("set_startup")
         return False
+
+
+# --------------------------------------------------------------------------
+# بررسی آپدیت از صفحه رسمی ریلیزها
+# --------------------------------------------------------------------------
+_RELEASES_PAGE = "https://github.com/N2VID/Microphone_Booster/releases"
+_RELEASES_API = "https://api.github.com/repos/N2VID/Microphone_Booster/releases/latest"
+
+
+def version_key(value):
+    """نسخه را به تاپل عددی تبدیل میکند تا مقایسه 1.6.9 و 1.6.63 درست باشد"""
+    return tuple(int(x) for x in re.findall(r"\d+", str(value).lstrip("vV"))[:4])
+
+
+def latest_release_version():
+    """آخرین نسخه ریلیز؛ اول API و در صورت خطا خود صفحه ریلیزها"""
+    try:
+        req = urllib.request.Request(
+            _RELEASES_API,
+            headers={"User-Agent": APP_NAME,
+                     "Accept": "application/vnd.github+json"})
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        tag = str(data.get("tag_name") or data.get("name") or "").strip()
+        if tag:
+            return tag.lstrip("vV")
+    except Exception:
+        log_exc("latest_release_version: api")
+
+    req = urllib.request.Request(_RELEASES_PAGE, headers={"User-Agent": APP_NAME})
+    with urllib.request.urlopen(req, timeout=10) as resp:
+        html = resp.read().decode("utf-8", errors="ignore")
+    match = re.search(r"/releases/tag/v?([0-9][0-9A-Za-z.\-]*)", html)
+    if match:
+        return match.group(1)
+    raise RuntimeError("release version not found")
 
 
 # --------------------------------------------------------------------------
@@ -684,6 +731,120 @@ class ToggleSwitch:
         else:
             self.cv.pack(side="left", padx=(2, 0))
             self.lbl.pack(side="left", padx=(8, 2))
+
+
+class RoundedButton(tk.Canvas):
+    """دکمه با گوشه‌های خمیده؛ رفتار شبیه ttk.Button با config/invoke"""
+
+    def __init__(self, parent, text="", command=None, height=40, radius=9,
+                 bg="#3b82f6", fg="#ffffff", hover="#2563eb",
+                 disabled_bg="#3b3b3f", disabled_fg="#9ca3af",
+                 card="#1e2024", font=("Segoe UI", 11, "bold")):
+        super().__init__(parent, width=1, height=height, bg=card,
+                         highlightthickness=0, bd=0, cursor="hand2")
+        self._text = text
+        self._command = command
+        self._radius = radius
+        self._bg = bg
+        self._fg = fg
+        self._hover = hover
+        self._disabled_bg = disabled_bg
+        self._disabled_fg = disabled_fg
+        self._font = font
+        self._pad_x = 22
+        self._state = "normal"
+        self._hovering = False
+        self._pressed = False
+        self._font_obj = tkfont.Font(self, font=font)
+        self.configure(width=max(self.text_width(), 90))
+        self.bind("<Configure>", lambda e: self._draw())
+        self.bind("<Enter>", self._on_enter)
+        self.bind("<Leave>", self._on_leave)
+        self.bind("<ButtonPress-1>", self._on_press)
+        self.bind("<ButtonRelease-1>", self._on_release)
+        self._draw()
+
+    def text_width(self):
+        return self._font_obj.measure(self._text) + 2 * self._pad_x
+
+    def cget(self, key):
+        if key == "text":
+            return self._text
+        if key == "state":
+            return self._state
+        return super().cget(key)
+
+    def _draw(self):
+        self.delete("all")
+        w = max(self.winfo_width(), 2)
+        h = max(self.winfo_height(), 2)
+        if self._state == "disabled":
+            fill, fg = self._disabled_bg, self._disabled_fg
+        elif self._hovering or self._pressed:
+            fill, fg = self._hover, self._fg
+        else:
+            fill, fg = self._bg, self._fg
+        r = min(self._radius, h // 2)
+        self._round_rect(0, 0, w - 1, h - 1, r, fill)
+        self.create_text(w / 2, h / 2, text=self._text, fill=fg,
+                         font=self._font, anchor="center")
+
+    def _round_rect(self, x1, y1, x2, y2, r, fill):
+        # مستطیل + چهار گوشه بیضی = مستطیل با گوشه‌های خمیده
+        r = max(0, min(r, (x2 - x1) // 2, (y2 - y1) // 2))
+        self.create_rectangle(x1 + r, y1, x2 - r, y2, fill=fill, outline="")
+        self.create_rectangle(x1, y1 + r, x2, y2 - r, fill=fill, outline="")
+        for cx, cy in ((x1, y1), (x2 - 2 * r, y1),
+                       (x1, y2 - 2 * r), (x2 - 2 * r, y2 - 2 * r)):
+            self.create_oval(cx, cy, cx + 2 * r, cy + 2 * r,
+                             fill=fill, outline="")
+
+    def _on_enter(self, event=None):
+        self._hovering = True
+        self._draw()
+
+    def _on_leave(self, event=None):
+        self._hovering = False
+        self._pressed = False
+        self._draw()
+
+    def _on_press(self, event=None):
+        if self._state == "disabled":
+            return
+        self._pressed = True
+        self._draw()
+
+    def _on_release(self, event=None):
+        if self._state == "disabled":
+            return
+        was = self._pressed
+        self._pressed = False
+        self._draw()
+        if was and event is not None and \
+                0 <= event.x < self.winfo_width() and \
+                0 <= event.y < self.winfo_height():
+            self.invoke()
+
+    def invoke(self):
+        if self._state == "disabled" or not self._command:
+            return
+        try:
+            self._command()
+        except Exception:
+            log_exc("RoundedButton.command")
+
+    def config(self, **kw):
+        if "text" in kw:
+            self._text = kw.pop("text")
+            self.configure(width=max(self.text_width(), 90))
+        if "command" in kw:
+            self._command = kw.pop("command")
+        if "state" in kw:
+            self._state = "disabled" if str(kw.pop("state")) == "disabled" else "normal"
+            self.configure(cursor="arrow" if self._state == "disabled" else "hand2")
+        if kw:
+            super().config(**kw)
+        self._draw()
 
 
 class ToolTip:
@@ -1612,8 +1773,107 @@ class App:
                         cursor="hand2", font=("Segoe UI", 11, "underline"))
         link.pack(padx=24, pady=(10, 0))
         link.bind("<Button-1>", lambda e: webbrowser.open("https://github.com/N2VID/Microphone_Booster"))
-        ttk.Button(dlg, style="Accent.TButton", text=self._t("close"),
-                   command=dlg.destroy).pack(pady=(14, 14))
+        row = ttk.Frame(dlg, style="TCard.TFrame")
+        row.pack(fill="x", padx=24, pady=(12, 14))
+        btn_update = RoundedButton(row, text=self._t("btn_check_update"),
+                                   command=lambda: self._check_updates(dlg, btn_update))
+        btn_close = RoundedButton(row, text=self._t("close"),
+                                  command=dlg.destroy)
+        side = max(btn_update.text_width(), btn_close.text_width())
+        btn_update.config(width=side)
+        btn_close.config(width=side)
+        if self.lang == "fa":
+            btn_close.pack(side="left", fill="x", expand=True, padx=(0, 6))
+            btn_update.pack(side="right", fill="x", expand=True, padx=(6, 0))
+        else:
+            btn_update.pack(side="left", fill="x", expand=True, padx=(0, 6))
+            btn_close.pack(side="right", fill="x", expand=True, padx=(6, 0))
+
+    def _check_updates(self, parent, btn):
+        btn.config(state="disabled", text=self._t("checking_update"))
+        threading.Thread(target=self._check_updates_worker,
+                         args=(parent, btn), daemon=True).start()
+
+    def _check_updates_worker(self, parent, btn):
+        latest = None
+        try:
+            latest = latest_release_version()
+        except Exception:
+            log_exc("_check_updates_worker")
+
+        def finish():
+            try:
+                if not parent.winfo_exists():
+                    return
+                btn.config(state="normal", text=self._t("btn_check_update"))
+                if latest is None:
+                    messagebox.showerror(self._t("err_title"),
+                                         self._t("update_error"), parent=parent)
+                elif version_key(latest) > version_key(APP_VERSION):
+                    self._show_update_dialog(parent, latest)
+                else:
+                    messagebox.showinfo(
+                        APP_TITLE,
+                        self._t("update_up_to_date").format(APP_VERSION),
+                        parent=parent)
+            except Exception:
+                log_exc("_check_updates_worker: finish")
+
+        try:
+            self.root.after(0, finish)
+        except Exception:
+            log_exc("_check_updates_worker: after")
+
+    def _show_update_dialog(self, parent, latest):
+        card = "#1e2024"
+        dlg = tk.Toplevel(parent)
+        dlg.title(APP_TITLE)
+        dlg.configure(bg=card)
+        dlg.resizable(False, False)
+        dlg.transient(parent)
+        dlg.grab_set()
+        tk.Label(dlg, text=self._t("update_available"), bg=card, fg="#e5e7eb",
+                 font=("Segoe UI", 12, "bold")).pack(padx=28, pady=(18, 4))
+        tk.Label(dlg, text=self._t("update_available_version").format(latest),
+                 bg=card, fg="#60a5fa",
+                 font=("Segoe UI", 11)).pack(padx=28, pady=(0, 14))
+        row = ttk.Frame(dlg, style="TCard.TFrame")
+        row.pack(fill="x", padx=24, pady=(0, 16))
+        btn_download = RoundedButton(row,
+                                     text=self._t("btn_update_download"),
+                                     command=lambda: self._open_download(dlg))
+        btn_close = RoundedButton(row,
+                                  text=self._t("btn_update_close"),
+                                  command=lambda: self._close_update_dialog(dlg, parent))
+        side = max(btn_download.text_width(), btn_close.text_width())
+        btn_download.config(width=side)
+        btn_close.config(width=side)
+        if self.lang == "fa":
+            btn_close.pack(side="left", fill="x", expand=True, padx=(0, 6))
+            btn_download.pack(side="right", fill="x", expand=True, padx=(6, 0))
+        else:
+            btn_download.pack(side="left", fill="x", expand=True, padx=(0, 6))
+            btn_close.pack(side="right", fill="x", expand=True, padx=(6, 0))
+
+    def _close_update_dialog(self, dlg, parent):
+        # بستن فقط همین دیالوگ آپدیت و برگرداندن grab به پنجره درباره
+        try:
+            dlg.destroy()
+        except Exception:
+            log_exc("_close_update_dialog")
+        try:
+            if parent.winfo_exists():
+                parent.grab_set()
+        except Exception:
+            pass
+
+    def _open_download(self, dlg=None):
+        try:
+            webbrowser.open(_RELEASES_PAGE)
+        except Exception:
+            log_exc("_open_download")
+        if dlg is not None:
+            self._close_update_dialog(dlg, dlg.master)
 
     def hide_to_tray(self):
         self.root.withdraw()
