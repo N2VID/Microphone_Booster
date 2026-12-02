@@ -266,6 +266,7 @@ def set_startup(enabled):
 # بررسی آپدیت از صفحه رسمی ریلیزها
 # --------------------------------------------------------------------------
 _RELEASES_PAGE = "https://github.com/N2VID/Microphone_Booster/releases"
+_LATEST_RELEASE_PAGE = "https://github.com/N2VID/Microphone_Booster/releases/latest"
 _RELEASES_API = "https://api.github.com/repos/N2VID/Microphone_Booster/releases/latest"
 
 
@@ -1869,7 +1870,7 @@ class App:
 
     def _open_download(self, dlg=None):
         try:
-            webbrowser.open(_RELEASES_PAGE)
+            webbrowser.open(_LATEST_RELEASE_PAGE)
         except Exception:
             log_exc("_open_download")
         if dlg is not None:
