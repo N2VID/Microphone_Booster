@@ -22,6 +22,7 @@ import tkinter as tk
 import urllib.request
 import webbrowser
 import winreg
+from ctypes import wintypes
 from tkinter import font as tkfont
 from tkinter import messagebox, ttk
 
@@ -32,7 +33,15 @@ from PIL import Image, ImageDraw
 
 APP_NAME = "Microphone Booster"
 APP_TITLE = "Microphone Booster"
-APP_VERSION = "1.6.84"
+APP_VERSION = "1.7.13"
+
+
+def logical_sides(rtl):
+    """لبه‌های منطقی خط: (ابتدا، انتها، لنگر متن) بر اساس جهت زبان"""
+    if rtl:
+        return "right", "left", "e"
+    return "left", "right", "w"
+
 
 # --------------------------------------------------------------------------
 # ترجمه‌ها
@@ -52,8 +61,8 @@ UI_TEXT = {
     "voice_silent": ("وضعیت: سکوت (نویز حذف شد)", "Status: Silence (noise removed)"),
     "voice_silent_off": ("وضعیت: سکوت", "Status: Silence"),
     "voice_off": ("وضعیت: —", "Status: —"),
-    "btn_toggle_start": ("شروع پخش", "Start Playback"),
-    "btn_toggle_stop": ("توقف پخش", "Stop Playback"),
+    "btn_toggle_start": ("شروع", "Start"),
+    "btn_toggle_stop": ("توقف", "Stop"),
     "btn_tray": ("پنهان در نوار وظیفه", "Hide to Tray"),
     "btn_quit": ("خروج از برنامه", "Quit"),
     "btn_test": ("تست صدای بلندگو", "Speaker Test"),
@@ -76,6 +85,14 @@ UI_TEXT = {
     "tip_settings": ("تنظیمات", "Settings"),
     "run_at_startup": ("باز شدن نرم افزار هنگام اجرای ویندوز", "Run app at Windows startup"),
     "auto_start": ("هنگام باز شدن نرم افزار خودکار روشن باشد", "Auto-start playback when app opens"),
+    "hotkey_label": ("تغییر وضعیت صدا", "Toggle Audio State"),
+    "hotkey_unset": ("برای ست کردن کلیک کنید", "Click to set"),
+    "hotkey_prompt": ("برای تنظیم کردن یک کلید را فشار دهید", "Press a key to set"),
+    "hotkey_cancel": ("برای لغو ESC را بزنید", "Press ESC to cancel"),
+    "tip_hotkey": (
+        "برای فعال و غیر فعال کردن سریع حالت میکروفون یک دکمه انتخاب کنید",
+        "Choose a key to quickly enable or disable microphone mode",
+    ),
     "tip_gate": ("هرچی عدد به صفر نزدیک‌تر باشد صدای پس‌زمینه بیشتر حذف می‌شود",
                  "The closer the value is to zero, the more background noise is removed."),
     "about_text": (
@@ -123,6 +140,10 @@ DEFAULT_CFG = {
     "exe_path": "",
     "run_at_startup": False,
     "auto_start": False,
+    "hotkey": "",
+    "hotkey_vk": 0,
+    "hotkey_mods": 0,
+    "hotkey_mouse": 0,
 }
 
 
@@ -297,6 +318,86 @@ def latest_release_version():
     if match:
         return match.group(1)
     raise RuntimeError("release version not found")
+
+
+# --------------------------------------------------------------------------
+# شورتکات سراسری برای روشن/خاموش کردن پخش (هوک سطح پایین ویندوز)
+# --------------------------------------------------------------------------
+_WH_KEYBOARD_LL = 13
+_WH_MOUSE_LL = 14
+_WM_KEYDOWN = 0x0100
+_WM_KEYUP = 0x0101
+_WM_SYSKEYDOWN = 0x0104
+_WM_SYSKEYUP = 0x0105
+_WM_XBUTTONDOWN = 0x020B
+_WM_XBUTTONUP = 0x020C
+_WM_HOTKEY_WAKE = 0x8000 + 0x51
+_HOTKEY_MODIFIER_VKS = {0x10, 0x11, 0x12, 0x5B, 0x5C,
+                        0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5}
+_VK_CONTROL = 0x11
+_VK_MENU = 0x12
+_VK_SHIFT = 0x10
+_VK_NAMES = {
+    0x08: "Backspace", 0x09: "Tab", 0x0D: "Enter", 0x13: "Pause",
+    0x14: "CapsLock", 0x20: "Space", 0x21: "PageUp", 0x22: "PageDown",
+    0x23: "End", 0x24: "Home", 0x25: "Left", 0x26: "Up",
+    0x27: "Right", 0x28: "Down", 0x2C: "PrintScreen", 0x2D: "Insert",
+    0x2E: "Delete", 0x90: "NumLock", 0x91: "ScrollLock",
+    0xBA: ";", 0xBB: "=", 0xBC: ",", 0xBD: "-", 0xBE: ".",
+    0xBF: "/", 0xC0: "`", 0xDB: "[", 0xDC: "\\", 0xDD: "]",
+    0xDE: "'", 0x6A: "Num*", 0x6B: "Num+", 0x6D: "Num-",
+    0x6E: "Num.", 0x6F: "Num/",
+}
+
+
+class _KBDLLHOOKSTRUCT(ctypes.Structure):
+    _fields_ = [("vkCode", wintypes.DWORD), ("scanCode", wintypes.DWORD),
+                ("flags", wintypes.DWORD), ("time", wintypes.DWORD),
+                ("dwExtraInfo", ctypes.c_size_t)]
+
+
+class _MSLLHOOKSTRUCT(ctypes.Structure):
+    _fields_ = [("pt", wintypes.POINT), ("mouseData", wintypes.DWORD),
+                ("flags", wintypes.DWORD), ("time", wintypes.DWORD),
+                ("dwExtraInfo", ctypes.c_size_t)]
+
+
+_LRESULT = ctypes.c_ssize_t if ctypes.sizeof(ctypes.c_void_p) == 8 else ctypes.c_long
+_HOOKPROC = ctypes.WINFUNCTYPE(_LRESULT, ctypes.c_int,
+                               wintypes.WPARAM, wintypes.LPARAM)
+
+
+def vk_display_name(vk):
+    """نام انگلیسی کلید از کد ویندوز (مستقل از زبان کیبورد)"""
+    if 0x41 <= vk <= 0x5A:
+        return chr(vk)
+    if 0x30 <= vk <= 0x39:
+        return chr(vk)
+    if 0x60 <= vk <= 0x69:
+        return "Num%d" % (vk - 0x60)
+    if 0x70 <= vk <= 0x87:
+        return "F%d" % (vk - 0x6F)
+    return _VK_NAMES.get(vk, "VK%d" % vk)
+
+
+def hotkey_display(name, mods):
+    """نمایش ترکیب کلید مثل Ctrl+Alt+M"""
+    parts = []
+    if mods & 0x0002:
+        parts.append("Ctrl")
+    if mods & 0x0001:
+        parts.append("Alt")
+    if mods & 0x0004:
+        parts.append("Shift")
+    if mods & 0x0008:
+        parts.append("Win")
+    parts.append(name)
+    return "+".join(parts)
+
+
+def mouse_display_name(index):
+    """نام انگلیسی دکمه اضافه موس (4 به بالا)"""
+    return "Mouse %d" % int(index)
 
 
 # --------------------------------------------------------------------------
@@ -724,14 +825,13 @@ class ToggleSwitch:
             self.lbl.config(**kw)
 
     def set_rtl(self, rtl):
+        # چیدمان منطقی: متن ابتدای خط و سوییچ انتهای خط، با پر کردن عرض
+        start, end, anchor = logical_sides(rtl)
         self.cv.pack_forget()
         self.lbl.pack_forget()
-        if rtl:
-            self.cv.pack(side="right", padx=(0, 2))
-            self.lbl.pack(side="right", padx=(2, 8))
-        else:
-            self.cv.pack(side="left", padx=(2, 0))
-            self.lbl.pack(side="left", padx=(8, 2))
+        self.cv.pack(side=end, padx=(8, 0) if end == "right" else (0, 8))
+        self.lbl.configure(anchor=anchor, justify="right" if rtl else "left")
+        self.lbl.pack(side=start, fill="x", expand=True)
 
 
 class RoundedButton(tk.Canvas):
@@ -919,6 +1019,20 @@ class App:
         self.icon = None
         self._voice_last = None
 
+        # شورتکات سراسری روشن/خاموش کردن پخش
+        self._hotkey_name = ""
+        self._hotkey_vk = 0
+        self._hotkey_mods = 0
+        self._hotkey_mouse = 0
+        self._hotkey_capture = False
+        self._hotkey_tid = 0
+        self._hotkey_alive = True
+        self._hotkey_thread = None
+        self._hotkey_dlg = None
+        self._hotkey_down = set()
+        self._hotkey_down_mouse = False
+        self._hotkey_procs = None
+
         self.devices = list_devices()
         self.wasapi_idx = next((i for i, h in enumerate(self.devices["hostapis"])
                                 if "wasapi" in h["name"].lower()), None)
@@ -961,7 +1075,6 @@ class App:
         C_TEXT = "#e8e8ea"
         C_DIM = "#9a9aa2"
         C_ACCENT = "#3b82f6"
-        C_ACCENT2 = "#2563eb"
         C_OK = "#22c55e"
         C_BAD = "#ef4444"
         self._col_text = C_TEXT
@@ -984,14 +1097,10 @@ class App:
         style.configure("Card.TLabel", background=C_CARD, foreground=C_TEXT)
         style.configure("Dim.TLabel", background=C_BG, foreground=C_DIM)
         style.configure("CardDim.TLabel", background=C_CARD, foreground=C_DIM)
-        style.configure("Head.TLabel", background=C_BG, foreground=C_TEXT, font=("Segoe UI", 13, "bold"))
+        # عنوان اصلی هم روی همان پس‌زمینه یکدست کارت‌ها؛ بدون نوار مشکی
+        style.configure("Head.TLabel", background=C_CARD, foreground=C_TEXT, font=("Segoe UI", 13, "bold"))
         style.configure("Accent.TLabel", background=C_CARD, foreground=C_ACCENT, font=("Segoe UI", 10, "bold"))
         style.configure("CardAccent.TLabel", background=C_CARD, foreground=C_ACCENT, font=("Segoe UI", 10, "bold"))
-        style.configure("Accent.TButton", background=C_ACCENT, foreground="#ffffff",
-                        font=("Segoe UI", 12, "bold"), borderwidth=0, padding=(12, 10))
-        style.map("Accent.TButton",
-                  background=[("active", C_ACCENT2), ("disabled", "#3b3b3f")],
-                  foreground=[("disabled", "#999")])
         style.configure("Ghost.TButton", background=C_CARD, foreground=C_TEXT,
                         borderwidth=0, padding=(10, 6))
         style.map("Ghost.TButton", background=[("active", "#2a2d33")])
@@ -1114,18 +1223,15 @@ class App:
         self.play_row = ttk.Frame(btns, style="TCard.TFrame")
         self.play_row.grid(row=0, column=0, columnspan=2, sticky="ew",
                            padx=10, pady=(10, 6))
-        self.btn_toggle = ttk.Button(self.play_row, style="Accent.TButton",
-                                     command=self.toggle_run)
-        self.btn_settings = tk.Canvas(self.play_row, width=40, height=40,
-                                      bg="#1e40af", highlightthickness=0,
-                                      bd=0, cursor="hand2")
-        self.btn_settings.create_text(20, 20, text="⚙", fill="#ffffff",
-                                      font=("Segoe UI", 18))
-        self.btn_settings.bind("<Button-1>", lambda e: self._toggle_settings())
-        self.btn_settings.bind("<Enter>",
-                               lambda e: self.btn_settings.configure(bg="#2563eb"))
-        self.btn_settings.bind("<Leave>",
-                               lambda e: self.btn_settings.configure(bg="#1e40af"))
+        self.btn_toggle = RoundedButton(
+            self.play_row, text=self._t("btn_toggle_start"),
+            command=self.toggle_run, height=44, radius=10,
+            font=("Segoe UI", 12, "bold"))
+        self.btn_settings = RoundedButton(
+            self.play_row, text="⚙", command=self._toggle_settings,
+            height=44, radius=10, bg="#1e40af", hover="#2563eb",
+            font=("Segoe UI", 18))
+        self.btn_settings.configure(width=44)
         self.btn_tray = ttk.Button(btns, style="Ghost.TButton", command=self.hide_to_tray)
         self.btn_quit = ttk.Button(btns, style="Ghost.TButton", command=self.quit_app)
         self.btn_test = ttk.Button(btns, style="Ghost.TButton", command=self.test_sound)
@@ -1148,6 +1254,15 @@ class App:
             on_toggle=self._on_auto_start,
             on_color="#2563eb", tick_color="#2563eb")
         self.sw_auto_start.frame.pack(fill="x", padx=10, pady=(0, 10))
+        self.hotkey_row = ttk.Frame(settings_box, style="TCard.TFrame")
+        self.hotkey_row.pack(fill="x", padx=10, pady=(0, 10))
+        self.lbl_hotkey = ttk.Label(self.hotkey_row, text=self._t("hotkey_label"),
+                                    style="Card.TLabel")
+        self.btn_hotkey = RoundedButton(
+            self.hotkey_row, text=self._hotkey_name or self._t("hotkey_unset"),
+            command=self._open_hotkey_dialog, height=30, radius=8,
+            font=("Segoe UI", 9, "bold"))
+        self._hotkey_row_layout()
         self._switches = (self.sw_run_startup, self.sw_auto_start)
         self._static.append((self.btn_toggle, "btn_toggle_start"))
         self._static.append((self.btn_tray, "btn_tray"))
@@ -1156,6 +1271,7 @@ class App:
         self._static.append((self.lbl_settings, "settings"))
         self._static.append((self.sw_run_startup, "run_at_startup"))
         self._static.append((self.sw_auto_start, "auto_start"))
+        self._static.append((self.lbl_hotkey, "hotkey_label"))
         self._mirror_pack.append(self.lbl_settings)
 
         # فهرست دستگاه‌ها
@@ -1168,6 +1284,7 @@ class App:
                                 "تغییر زبان" if self.lang == "en" else "Change Language", root)
         self.tip_refresh = ToolTip(self.btn_refresh, self._t("tip_refresh"), root)
         self.tip_settings = ToolTip(self.btn_settings, self._t("tip_settings"), root)
+        self.tip_hotkey = ToolTip(self.lbl_hotkey, self._t("tip_hotkey"), root)
 
         root.bind("<Escape>", lambda e: self.hide_to_tray())
         root.update_idletasks()
@@ -1178,7 +1295,7 @@ class App:
         if rtl:
             self.play_row.columnconfigure(0, weight=0)
             self.play_row.columnconfigure(1, weight=1)
-            self.btn_settings.grid(row=0, column=0)
+            self.btn_settings.grid(row=0, column=0, padx=(0, 6))
             self.btn_toggle.grid(row=0, column=1, sticky="ew")
             self.btn_tray.grid(row=1, column=0, sticky="ew", padx=(10, 5), pady=(0, 6))
             self.btn_quit.grid(row=1, column=1, sticky="ew", padx=(5, 10), pady=(0, 6))
@@ -1186,7 +1303,7 @@ class App:
             self.play_row.columnconfigure(0, weight=1)
             self.play_row.columnconfigure(1, weight=0)
             self.btn_toggle.grid(row=0, column=0, sticky="ew")
-            self.btn_settings.grid(row=0, column=1)
+            self.btn_settings.grid(row=0, column=1, padx=(6, 0))
             self.btn_quit.grid(row=1, column=0, sticky="ew", padx=(10, 5), pady=(0, 6))
             self.btn_tray.grid(row=1, column=1, sticky="ew", padx=(5, 10), pady=(0, 6))
         self.btn_test.grid(row=2, column=0, columnspan=2, sticky="ew", padx=10, pady=(0, 10))
@@ -1219,6 +1336,7 @@ class App:
         self.chk_vad.set_rtl(rtl)
         for sw in self._switches:
             sw.set_rtl(rtl)
+        self._hotkey_row_layout()
         self._layout_dev_head()
 
     def _layout_dev_head(self):
@@ -1249,6 +1367,7 @@ class App:
         self.lbl_boost.config(text=t_boost)
         self.lbl_gate.config(text=t_gate)
         self.lbl_vol.config(text=t_vol)
+        self._refresh_hotkey_button()
 
     def _refresh_status(self):
         # بدون لیبل وضعیت؛ فقط رنگ نام نرم‌افزار نشان‌دهنده روشن/خاموش بودن است
@@ -1272,6 +1391,7 @@ class App:
         self.tip_lang.set_text("تغییر زبان" if self.lang == "en" else "Change Language")
         self.tip_refresh.set_text(self._t("tip_refresh"))
         self.tip_settings.set_text(self._t("tip_settings"))
+        self.tip_hotkey.set_text(self._t("tip_hotkey"))
         self.btn_toggle.config(
             text=self._t("btn_toggle_stop") if (self.engine and self.engine.running)
             else self._t("btn_toggle_start"))
@@ -1322,11 +1442,31 @@ class App:
         self.cfg["run_at_startup"] = startup_on
         self.sw_run_startup.set(startup_on)
         self.sw_auto_start.set(bool(c.get("auto_start", False)))
+        # شورتکات ذخیره‌شده
+        self._hotkey_name = str(c.get("hotkey", "") or "")
+        try:
+            self._hotkey_vk = int(c.get("hotkey_vk", 0) or 0)
+            self._hotkey_mods = int(c.get("hotkey_mods", 0) or 0) & 0x7
+            self._hotkey_mouse = int(c.get("hotkey_mouse", 0) or 0)
+        except Exception:
+            self._hotkey_vk = 0
+            self._hotkey_mods = 0
+            self._hotkey_mouse = 0
+        if self._hotkey_mouse not in (4, 5):
+            self._hotkey_mouse = 0
+        if self._hotkey_mouse:
+            # نام نمایشی دکمه موس از شماره آن ساخته می‌شود
+            self._hotkey_name = mouse_display_name(self._hotkey_mouse)
+            self._hotkey_vk = 0
+            self._hotkey_mods = 0
+        elif not self._hotkey_name or self._hotkey_vk <= 0:
+            self._hotkey_name, self._hotkey_vk, self._hotkey_mods = "", 0, 0
         if startup_on:
             set_startup(True)  # مسیر EXE جابهجا شده را دوباره مینویسیم
         self._refresh_dynamic()
         self._refresh_ui()
         self._ready = True  # بازیابی تمام شد؛ از این به بعد اسلایدرها ذخیره می‌کنند
+        self._start_hotkey_listener()
 
         # کش کردن مسیر اجرایی فعلی برای راه‌اندازی مجدد هنگام بروزرسانی
         if getattr(sys, "frozen", False):
@@ -1460,6 +1600,316 @@ class App:
     def _on_auto_start(self):
         self.cfg["auto_start"] = self.sw_auto_start.get()
         self._save()
+
+    # ------------------------------------------------------- شورتکات سراسری
+    def _hotkey_row_layout(self):
+        # چیدمان منطقی: متن ابتدای خط و دکمه انتهای خط، با پر کردن عرض
+        start, end, anchor = logical_sides(self.lang == "fa")
+        for w in (self.lbl_hotkey, self.btn_hotkey):
+            w.pack_forget()
+        self.lbl_hotkey.configure(anchor=anchor,
+                                  justify="right" if self.lang == "fa" else "left")
+        self.btn_hotkey.pack(side=end,
+                             padx=(8, 0) if end == "right" else (0, 8))
+        self.lbl_hotkey.pack(side=start, fill="x", expand=True)
+
+    def _refresh_hotkey_button(self):
+        label = (hotkey_display(self._hotkey_name, self._hotkey_mods)
+                 if self._hotkey_name else self._t("hotkey_unset"))
+        try:
+            self.btn_hotkey.config(text=label)
+            self.btn_hotkey.configure(width=max(self.btn_hotkey.text_width(), 90))
+        except Exception:
+            log_exc("_refresh_hotkey_button")
+
+    def _open_hotkey_dialog(self):
+        dlg = self._hotkey_dlg
+        if dlg is not None:
+            try:
+                if dlg.winfo_exists():
+                    dlg.lift()
+                    dlg.focus_force()
+                    return
+            except Exception:
+                pass
+        card = "#1e2024"
+        dlg = tk.Toplevel(self.root)
+        dlg.title(self._t("hotkey_label"))
+        dlg.configure(bg=card)
+        dlg.resizable(False, False)
+        dlg.transient(self.root)
+        dlg.grab_set()
+        dlg.protocol("WM_DELETE_WINDOW",
+                     lambda: self._close_hotkey_dialog(dlg))
+        tk.Label(dlg, text=self._t("hotkey_prompt"), bg=card, fg="#e5e7eb",
+                 font=("Segoe UI", 12, "bold"),
+                 wraplength=360).pack(padx=28, pady=(18, 6))
+        tk.Label(dlg, text=self._t("hotkey_cancel"), bg=card, fg="#9ca3af",
+                 font=("Segoe UI", 9)).pack(padx=28, pady=(0, 16))
+        self._hotkey_dlg = dlg
+        self._hotkey_capture = True
+        self._hotkey_wake()
+        dlg.bind("<KeyPress>", lambda e: self._capture_hotkey(e, dlg))
+        # فوکوس با کلیک روی پنجره حفظ میشود تا کلیدها ثبت شوند
+        dlg.bind("<Button-1>", lambda e: dlg.focus_force())
+
+        def _focus_dialog():
+            try:
+                dlg.lift()
+                dlg.focus_force()
+            except Exception:
+                pass
+
+        try:
+            dlg.focus_force()
+            dlg.after(60, _focus_dialog)
+        except Exception:
+            pass
+
+    def _capture_hotkey(self, event, dlg):
+        if event.keysym == "Escape":
+            self._close_hotkey_dialog(dlg)
+            return "break"
+        try:
+            vk = int(event.keycode)
+        except Exception:
+            vk = 0
+        # دکمههای مودیفایر (Ctrl/Shift/Alt/Win) بهتنهایی قابل ثبت نیستند
+        if vk <= 0 or vk in _HOTKEY_MODIFIER_VKS:
+            return "break"
+        # مودیفایرهای نگه‌داشته‌شده را مستقیم از ویندوز می‌خوانیم
+        mods = 0
+        try:
+            user32 = ctypes.windll.user32
+            if user32.GetAsyncKeyState(_VK_CONTROL) & 0x8000:
+                mods |= 0x0002  # Ctrl
+            if user32.GetAsyncKeyState(_VK_MENU) & 0x8000:
+                mods |= 0x0001  # Alt
+            if user32.GetAsyncKeyState(_VK_SHIFT) & 0x8000:
+                mods |= 0x0004  # Shift
+        except Exception:
+            log_exc("_capture_hotkey: modifiers")
+        name = vk_display_name(vk)
+        self._close_hotkey_dialog(dlg)
+        self._apply_hotkey(name, vk, mods)
+        return "break"
+
+    def _close_hotkey_dialog(self, dlg):
+        try:
+            dlg.destroy()
+        except Exception:
+            log_exc("_close_hotkey_dialog")
+        self._hotkey_dlg = None
+        self._hotkey_capture = False
+        self._hotkey_wake()
+
+    def _apply_hotkey(self, name, vk, mods, mouse=0):
+        # همان کلید/دکمه قبلی دوباره انتخاب شود = حذف شورتکات
+        if name and (name == self._hotkey_name
+                     and int(vk) == self._hotkey_vk
+                     and int(mods) == self._hotkey_mods
+                     and int(mouse) == self._hotkey_mouse):
+            self._clear_hotkey()
+            return
+        # ثبت کلید جدید و به‌روزرسانی شنونده سراسری
+        self._hotkey_name = name
+        self._hotkey_vk = int(vk)
+        self._hotkey_mods = int(mods)
+        self._hotkey_mouse = int(mouse)
+        self._hotkey_down.clear()
+        self._hotkey_down_mouse = False
+        self.cfg["hotkey"] = name
+        self.cfg["hotkey_vk"] = int(vk)
+        self.cfg["hotkey_mods"] = int(mods)
+        self.cfg["hotkey_mouse"] = int(mouse)
+        self._refresh_hotkey_button()
+        try:
+            save_cfg(self.cfg)
+        except Exception:
+            log_exc("_apply_hotkey: save")
+        self._hotkey_wake()
+
+    def _clear_hotkey(self):
+        self._hotkey_name = ""
+        self._hotkey_vk = 0
+        self._hotkey_mods = 0
+        self._hotkey_mouse = 0
+        self._hotkey_down.clear()
+        self._hotkey_down_mouse = False
+        self.cfg["hotkey"] = ""
+        self.cfg["hotkey_vk"] = 0
+        self.cfg["hotkey_mods"] = 0
+        self.cfg["hotkey_mouse"] = 0
+        self._refresh_hotkey_button()
+        try:
+            save_cfg(self.cfg)
+        except Exception:
+            log_exc("_clear_hotkey: save")
+        self._hotkey_wake()
+
+    def _start_hotkey_listener(self):
+        if self._hotkey_thread is not None and self._hotkey_thread.is_alive():
+            return
+        self._hotkey_alive = True
+        self._hotkey_thread = threading.Thread(target=self._hotkey_loop, daemon=True)
+        self._hotkey_thread.start()
+
+    def _hotkey_wake(self):
+        # بیدار کردن ترد شنونده تا وضعیت هوک‌ها را دوباره بررسی کند
+        tid = int(self._hotkey_tid or 0)
+        if not tid:
+            return
+        try:
+            pm = ctypes.windll.user32.PostThreadMessageW
+            pm.argtypes = [wintypes.DWORD, wintypes.UINT,
+                           wintypes.WPARAM, wintypes.LPARAM]
+            pm.restype = wintypes.BOOL
+            pm(tid, _WM_HOTKEY_WAKE, 0, 0)
+        except Exception:
+            log_exc("_hotkey_wake")
+
+    def _hotkey_loop(self):
+        # هوک سطح پایین باید در همین ترد نصب شود و حلقه پیام همین ترد اجرا شود
+        u = ctypes.windll.user32
+        k = ctypes.windll.kernel32
+        u.SetWindowsHookExW.restype = ctypes.c_void_p
+        u.SetWindowsHookExW.argtypes = [ctypes.c_int, ctypes.c_void_p,
+                                        ctypes.c_void_p, wintypes.DWORD]
+        u.CallNextHookEx.restype = _LRESULT
+        u.CallNextHookEx.argtypes = [ctypes.c_void_p, ctypes.c_int,
+                                     wintypes.WPARAM, wintypes.LPARAM]
+        u.UnhookWindowsHookEx.argtypes = [ctypes.c_void_p]
+        u.GetMessageW.argtypes = [ctypes.POINTER(wintypes.MSG),
+                                  ctypes.c_void_p, wintypes.UINT, wintypes.UINT]
+        u.GetAsyncKeyState.restype = ctypes.c_short
+        k.GetCurrentThreadId.restype = wintypes.DWORD
+        self._u32 = u
+        self._hotkey_procs = (_HOOKPROC(self._on_keyboard_hook),
+                              _HOOKPROC(self._on_mouse_hook))
+        kb_proc, ms_proc = self._hotkey_procs
+        msg = wintypes.MSG()
+        # ساخت صف پیام ترد پیش از هر PostThreadMessage
+        u.PeekMessageW(ctypes.byref(msg), None, 0, 0, 0)
+        self._hotkey_tid = int(k.GetCurrentThreadId())
+        kb_hook = None
+        ms_hook = None
+        try:
+            while self._hotkey_alive:
+                need_kb = bool(self._hotkey_vk)
+                need_ms = bool(self._hotkey_mouse or self._hotkey_capture)
+                if need_kb != bool(kb_hook):
+                    if kb_hook:
+                        u.UnhookWindowsHookEx(kb_hook)
+                        kb_hook = None
+                    if need_kb:
+                        kb_hook = u.SetWindowsHookExW(
+                            _WH_KEYBOARD_LL, kb_proc, None, 0)
+                        if not kb_hook:
+                            log("keyboard hook install failed")
+                if need_ms != bool(ms_hook):
+                    if ms_hook:
+                        u.UnhookWindowsHookEx(ms_hook)
+                        ms_hook = None
+                    if need_ms:
+                        ms_hook = u.SetWindowsHookExW(
+                            _WH_MOUSE_LL, ms_proc, None, 0)
+                        if not ms_hook:
+                            log("mouse hook install failed")
+                # منتظر پیام می‌مانیم؛ هوک‌ها هنگام همین انتظار صدا زده می‌شوند
+                if u.GetMessageW(ctypes.byref(msg), None, 0, 0) <= 0:
+                    break
+        except Exception:
+            log_exc("_hotkey_loop")
+        finally:
+            for h in (kb_hook, ms_hook):
+                if h:
+                    try:
+                        u.UnhookWindowsHookEx(h)
+                    except Exception:
+                        pass
+            self._hotkey_tid = 0
+
+    def _hook_next(self, nCode, wParam, lParam):
+        try:
+            return self._u32.CallNextHookEx(None, nCode, wParam, lParam)
+        except Exception:
+            return 0
+
+    def _hotkey_mods_now(self, alt_down=False):
+        u = self._u32
+        mods = 0
+        try:
+            if u.GetAsyncKeyState(_VK_CONTROL) & 0x8000:
+                mods |= 0x0002
+            if alt_down or (u.GetAsyncKeyState(_VK_MENU) & 0x8000):
+                mods |= 0x0001
+            if u.GetAsyncKeyState(_VK_SHIFT) & 0x8000:
+                mods |= 0x0004
+        except Exception:
+            pass
+        return mods
+
+    def _on_keyboard_hook(self, nCode, wParam, lParam):
+        try:
+            if nCode < 0:
+                return self._hook_next(nCode, wParam, lParam)
+            # هنگام ثبت کلید، خود Tk کلید را می‌گیرد
+            if self._hotkey_capture or not self._hotkey_vk:
+                return self._hook_next(nCode, wParam, lParam)
+            kb = ctypes.cast(ctypes.c_void_p(lParam),
+                             ctypes.POINTER(_KBDLLHOOKSTRUCT)).contents
+            vk = int(kb.vkCode)
+            if vk != self._hotkey_vk:
+                return self._hook_next(nCode, wParam, lParam)
+            if wParam in (_WM_KEYUP, _WM_SYSKEYUP):
+                was = vk in self._hotkey_down
+                self._hotkey_down.discard(vk)
+                if was:
+                    return 1
+                return self._hook_next(nCode, wParam, lParam)
+            if wParam not in (_WM_KEYDOWN, _WM_SYSKEYDOWN):
+                return self._hook_next(nCode, wParam, lParam)
+            if vk in self._hotkey_down:
+                return 1  # تکرار خودکار کلید
+            if self._hotkey_mods_now(bool(kb.flags & 0x20)) == self._hotkey_mods:
+                self._hotkey_down.add(vk)
+                self._hotkey_result("hotkey_toggle", 0)
+                return 1
+        except Exception:
+            log_exc("_on_keyboard_hook")
+        return self._hook_next(nCode, wParam, lParam)
+
+    def _on_mouse_hook(self, nCode, wParam, lParam):
+        try:
+            if nCode < 0 or wParam not in (_WM_XBUTTONDOWN, _WM_XBUTTONUP):
+                return self._hook_next(nCode, wParam, lParam)
+            ms = ctypes.cast(ctypes.c_void_p(lParam),
+                             ctypes.POINTER(_MSLLHOOKSTRUCT)).contents
+            xbtn = (int(ms.mouseData) >> 16) & 0xFFFF
+            if xbtn not in (1, 2):
+                return self._hook_next(nCode, wParam, lParam)
+            idx = 3 + xbtn
+            if self._hotkey_capture:
+                if wParam == _WM_XBUTTONDOWN:
+                    self._hotkey_result("hotkey_capture_mouse", idx)
+                return 1
+            if idx == self._hotkey_mouse:
+                if wParam == _WM_XBUTTONDOWN:
+                    if not self._hotkey_down_mouse:
+                        self._hotkey_down_mouse = True
+                        self._hotkey_result("hotkey_toggle", 0)
+                else:
+                    self._hotkey_down_mouse = False
+                return 1
+        except Exception:
+            log_exc("_on_mouse_hook")
+        return self._hook_next(nCode, wParam, lParam)
+
+    def _hotkey_result(self, kind, payload):
+        try:
+            self.cb_queue.put_nowait((kind, payload))
+        except Exception:
+            pass
 
     def _on_vol(self, v):
         self.cfg["volume"] = float(v)
@@ -1939,6 +2389,14 @@ class App:
                                              f"{self._t('err_sound')}: {msg[1]}",
                                              parent=self.root)
                         self.stop_run()
+                    elif msg[0] == "hotkey_toggle":
+                        self.toggle_run()
+                    elif msg[0] == "hotkey_capture_mouse":
+                        dlg = self._hotkey_dlg
+                        if dlg is not None:
+                            self._close_hotkey_dialog(dlg)
+                            self._apply_hotkey(mouse_display_name(msg[1]),
+                                               0, 0, mouse=msg[1])
             except queue.Empty:
                 pass
             # نشانگر سطح صدا
@@ -1978,6 +2436,20 @@ class App:
     # ------------------------------------------------------------------ خروج
     def quit_app(self):
         log("quit requested")
+        # توقف شنونده شورتکات و آزاد کردن کلید ثبت‌شده
+        self._hotkey_alive = False
+        self._hotkey_capture = False
+        self._hotkey_wake()
+        if self._hotkey_dlg is not None:
+            try:
+                self._hotkey_dlg.destroy()
+            except Exception:
+                pass
+            self._hotkey_dlg = None
+        try:
+            self._hotkey_thread.join(timeout=1.0)
+        except Exception:
+            pass
         try:
             self._save()
             save_cfg(self.cfg)
