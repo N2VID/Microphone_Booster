@@ -47,8 +47,16 @@ python mic_monitor.py
 The tray icon menu shows the current input/output and lets you show/hide the window, run the speaker test, and quit.
 
 > [!IMPORTANT]
-> **Note:** To use Microphone Booster system-wide, a virtual audio device **must be installed**. We recommend [VB-CABLE](https://vb-audio.com/Cable/).
-> Set your speaker output to **CABLE Input** and select **CABLE Output** as the microphone in the app.
+> ## ⚠️ Important Notice
+>
+> To use Microphone Booster system-wide, Virtual Audio must be installed on your system.
+>
+> We recommend using [VB-CABLE](https://vb-audio.com/Cable/).
+>
+> **Required Settings:**
+> - 🔊 Speaker output in the software: `CABLE Input`
+> - 🎤 Microphone input in the target application: `CABLE Output`
+
 
 ## Build the EXE
 
@@ -93,14 +101,22 @@ Free to use. Made by **N2VID**.
 
 ## طرز استفاده
 
-1. `Microphone Booster.exe` را اجرا کنید (یا `python mic_monitor.py`).
+<div dir="rtl" lang="fa">
+1. Microphone Booster.exe را اجرا کنید (یا python mic_monitor.py).
+       
 2. دستگاه میکروفون و بلندگو را انتخاب کنید.
 3. «تقویت صدا» و «آستانه نویزگیر» را تنظیم کنید؛ برای قطع سکوت، چک‌باکس‌های نویزگیر/تشخیص صدا را روشن کنید.
 4. بستن پنجره برنامه را در نوار وظیفه نگه می‌دارد؛ خروج واقعی از منوی نوار وظیفه.
 
-> [!IMPORTANT]
-> **توجه:** برای استفاده از تقویت‌کننده میکروفون در سیستم حتما باید Virtual Audio نصب باشد و برای پیشنهاد می‌توانید از [VB-CABLE](https://vb-audio.com/Cable/) استفاده کنید.
-> باید خروجی بلندگو را روی **CABLE Input** قرار دهید و در نرم افزار میکروفون **CABLE Output** انتخاب شود
+> ## ⚠️ توجه مهم
+>
+> برای استفاده از تقویت‌کننده میکروفون، حتماً باید Virtual Audio روی سیستم نصب باشد.
+>
+> پیشنهاد می‌شود از [VB-CABLE](https://vb-audio.com/Cable/) استفاده کنید.
+>
+> **تنظیمات ضروری:**
+> - 🔊 خروجی بلندگو داخل نرم افزار : `CABLE Input`
+> - 🎤 میکروفون در نرم‌افزار مقصد مورد استفاده : `CABLE Output`
 
 ## ساخت EXE
 
