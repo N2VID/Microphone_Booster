@@ -33,7 +33,7 @@ from PIL import Image, ImageDraw
 
 APP_NAME = "Microphone Booster"
 APP_TITLE = "Microphone Booster"
-APP_VERSION = "1.7.13"
+APP_VERSION = "1.7.14"
 
 
 def logical_sides(rtl):
@@ -1077,6 +1077,7 @@ class App:
         C_ACCENT = "#3b82f6"
         C_OK = "#22c55e"
         C_BAD = "#ef4444"
+        C_EDGE = "#4b4f57"   # خط خاکستری دور پنجره تنظیمات
         self._col_text = C_TEXT
         self._col_ok = C_OK
 
@@ -1239,9 +1240,32 @@ class App:
         btns.columnconfigure(1, weight=1)
         self._btn_layout()
 
-        # کارت تنظیمات پنهان؛ با دکمه چرخدنده باز/بسته میشود
-        settings_box = ttk.Frame(root, style="TCard.TFrame")
+        # لایه نیمه‌شفاف تیره روی پنجره اصلی تا هنگام باز بودن تنظیمات، آن بخش بیشتر به چشم بیاید
+        self.dim_overlay = tk.Toplevel(root)
+        self.dim_overlay.withdraw()
+        self.dim_overlay.overrideredirect(True)
+        self.dim_overlay.transient(root)
+        self.dim_overlay.configure(bg="#000000")
+        try:
+            self.dim_overlay.attributes("-alpha", 0.55)
+        except Exception:
+            log_exc("dim overlay alpha")
+        # کلیک روی ناحیه تاریک (بیرون کارت) تنظیمات را می‌بندد
+        self.dim_overlay.bind("<ButtonRelease-1>", lambda e: self._close_settings())
+
+        # پنجره تنظیمات جداگانه؛ با دکمه چرخ‌دنده باز/بسته می‌شود
+        self.settings_win = tk.Toplevel(root)
+        self.settings_win.withdraw()
+        self.settings_win.title(self._t("settings"))
+        self.settings_win.configure(bg=C_EDGE)
+        self.settings_win.resizable(False, False)
+        self.settings_win.transient(root)
+        self.settings_win.protocol("WM_DELETE_WINDOW", self._close_settings)
+        self.settings_win.bind("<Escape>", self._esc_settings)
+        settings_box = ttk.Frame(self.settings_win, style="TCard.TFrame")
+        settings_box.pack(fill="both", expand=True, padx=1, pady=1)
         self.options_card = settings_box
+        self.settings_box = settings_box
         self.lbl_settings = ttk.Label(settings_box, text=self._t("settings"), style="Card.TLabel")
         self.lbl_settings.pack(fill="x", padx=10, pady=(10, 4))
         self.sw_run_startup = ToggleSwitch(
@@ -1263,6 +1287,8 @@ class App:
             command=self._open_hotkey_dialog, height=30, radius=8,
             font=("Segoe UI", 9, "bold"))
         self._hotkey_row_layout()
+        self._set_window_icon(self.settings_win)
+        self._apply_dark_titlebar(self.settings_win)
         self._switches = (self.sw_run_startup, self.sw_auto_start)
         self._static.append((self.btn_toggle, "btn_toggle_start"))
         self._static.append((self.btn_tray, "btn_tray"))
@@ -1392,6 +1418,10 @@ class App:
         self.tip_refresh.set_text(self._t("tip_refresh"))
         self.tip_settings.set_text(self._t("tip_settings"))
         self.tip_hotkey.set_text(self._t("tip_hotkey"))
+        try:
+            self.settings_win.title(self._t("settings"))
+        except Exception:
+            pass
         self.btn_toggle.config(
             text=self._t("btn_toggle_stop") if (self.engine and self.engine.running)
             else self._t("btn_toggle_start"))
@@ -1579,13 +1609,96 @@ class App:
         self._save()
 
     def _toggle_settings(self):
-        # کارت تنظیمات را باز/بسته میکند بدون اینکه عرض پنجره عوض شود
-        if self.options_card.winfo_ismapped():
-            self.options_card.pack_forget()
-        else:
-            self.options_card.pack(fill="x", padx=10, pady=(0, 12))
-        self.root.update_idletasks()
-        self._autosize()
+        # پنجره تنظیمات را روی موقعیت فعلی برنامه باز/بسته می‌کند
+        try:
+            if self.settings_win.winfo_ismapped():
+                self._close_settings()
+                return
+            self.root.update_idletasks()
+            self.settings_win.update_idletasks()
+            rw = self.root.winfo_width()
+            if rw <= 1:
+                rw = self.root.winfo_reqwidth()
+            w = max(rw, self.settings_win.winfo_reqwidth())
+            h = self.settings_win.winfo_reqheight()
+            self.settings_win.geometry(
+                "%dx%d+%d+%d" % (w, h, self.root.winfo_x(), self.root.winfo_y()))
+            self._apply_dark_titlebar(self.settings_win)
+            self._place_dim_overlay()
+            self.dim_overlay.deiconify()
+            self._bind_overlay_owner()
+            self.dim_overlay.lift()
+            self.settings_win.deiconify()
+            self.settings_win.lift()
+        except Exception:
+            log_exc("_toggle_settings")
+
+    def _close_settings(self):
+        # بستن تنظیمات فقط پنجره را پنهان می‌کند و لایه تاریک را هم برمی‌دارد
+        try:
+            self.dim_overlay.withdraw()
+        except Exception:
+            pass
+        try:
+            self.settings_win.withdraw()
+        except Exception:
+            pass
+
+    def _esc_settings(self, event=None):
+        # Esc داخل پنجره تنظیمات فقط همان پنجره را می‌بندد و به میان‌بر مخفی‌کردن برنامه نمی‌رسد
+        self._close_settings()
+        return "break"
+
+    def _bind_overlay_owner(self):
+        # لایه بی‌قاب، مالک پنجره اصلی می‌شود تا همیشه روی آن بماند
+        try:
+            from ctypes import wintypes
+            user32 = ctypes.windll.user32
+            user32.GetParent.argtypes = [wintypes.HWND]
+            user32.GetParent.restype = wintypes.HWND
+            user32.SetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int,
+                                                 ctypes.c_void_p]
+            user32.SetWindowLongPtrW.restype = ctypes.c_void_p
+            root_h = user32.GetParent(int(self.root.winfo_id()))
+            ov_h = user32.GetParent(int(self.dim_overlay.winfo_id()))
+            user32.SetWindowLongPtrW(ov_h, -8, ctypes.c_void_p(root_h))  # GWLP_HWNDPARENT
+        except Exception:
+            log_exc("_bind_overlay_owner")
+
+    def _main_rect(self):
+        # مستطیل کامل پنجره اصلی (شامل نوار عنوان) برای پوشش لایه تاریک
+        try:
+            from ctypes import wintypes
+            user32 = ctypes.windll.user32
+            user32.GetParent.argtypes = [wintypes.HWND]
+            user32.GetParent.restype = wintypes.HWND
+            hwnd = user32.GetParent(int(self.root.winfo_id()))
+            r = wintypes.RECT()
+            if hwnd and user32.GetWindowRect(hwnd, ctypes.byref(r)):
+                return (r.left, r.top, r.right - r.left, r.bottom - r.top)
+        except Exception:
+            log_exc("_main_rect")
+        return (self.root.winfo_x(), self.root.winfo_y(),
+                self.root.winfo_width(), self.root.winfo_height())
+
+    def _place_dim_overlay(self):
+        try:
+            x, y, w, h = self._main_rect()
+            self._dim_rect = (x, y, w, h)
+            self.dim_overlay.geometry("%dx%d+%d+%d" % (max(1, w), max(1, h), x, y))
+        except Exception:
+            log_exc("_place_dim_overlay")
+
+    def _sync_dim_overlay(self):
+        # لایه تاریک همیشه دقیقاً روی پنجره اصلی بماند (جابه‌جایی/تغییر اندازه)
+        try:
+            if not self.dim_overlay.winfo_ismapped():
+                return
+            r = self._main_rect()
+            if r != getattr(self, "_dim_rect", None):
+                self._place_dim_overlay()
+        except Exception:
+            log_exc("_sync_dim_overlay")
 
     def _on_run_startup(self):
         enabled = self.sw_run_startup.get()
@@ -2171,14 +2284,15 @@ class App:
         except Exception:
             log_exc("_autosize")
 
-    def _apply_dark_titlebar(self):
-        # نوار عنوان خاکستری تیره با DwmSetWindowAttribute (فقط Windows 11+)
+    def _apply_dark_titlebar(self, win=None):
+        # نوار عنوان مشکی با DwmSetWindowAttribute (فقط Windows 11+)
+        win = win or self.root
         try:
             from ctypes import wintypes
             user32 = ctypes.windll.user32
             user32.GetParent.argtypes = [wintypes.HWND]
             user32.GetParent.restype = wintypes.HWND
-            hwnd = user32.GetParent(int(self.root.winfo_id()))
+            hwnd = user32.GetParent(int(win.winfo_id()))
             cap = 0x00000000      # مشکی کامل برای نوار عنوان
             txt = 0x00ffffff      # متن سفید روی نوار
             bdr = 0x00000000      # حاشیه مشکی
@@ -2188,19 +2302,20 @@ class App:
         except Exception:
             log_exc("_apply_dark_titlebar")
 
-    def _set_window_icon(self):
+    def _set_window_icon(self, win=None):
+        win = win or self.root
         # آیکون پنجره و تسکبار را به آیکون خود برنامه تنظیم می‌کند (نه آیکون پیش‌فرض Tk)
         p = self._icon_path()
         if not p:
             return
         try:
-            self.root.iconbitmap(p)
+            win.iconbitmap(p)
         except Exception:
             try:
                 img = Image.open(p).convert("RGBA").resize((32, 32), Image.Resampling.LANCZOS)
                 from PIL import ImageTk
                 photo = ImageTk.PhotoImage(img)
-                self.root.iconphoto(True, photo)
+                win.iconphoto(True, photo)
                 self._window_icon = photo  # نگهداری مرجع برای جلوگیری از جمع‌آوری
             except Exception:
                 log_exc("_set_window_icon")
@@ -2327,6 +2442,7 @@ class App:
             self._close_update_dialog(dlg, dlg.master)
 
     def hide_to_tray(self):
+        self._close_settings()
         self.root.withdraw()
         if self.icon and not getattr(self.icon, "visible", False):
             try:
@@ -2431,6 +2547,7 @@ class App:
                 if vtxt != self._voice_last:
                     self._voice_last = vtxt
                     self.lbl_voice.config(text=vtxt, foreground=vfg)
+            self._sync_dim_overlay()
             self.root.after(40, self._tick)
 
     # ------------------------------------------------------------------ خروج
