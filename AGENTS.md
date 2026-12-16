@@ -2,7 +2,7 @@
 
 ## Repo shape
 - `mic_monitor.py` is the entire Windows app; keep changes there unless there is a strong reason to split it.
-- `version.txt` supplies EXE metadata; keep it synced with `APP_VERSION` in code (both are `1.7.14`). `dist/`, `build/`, and `*.spec` are generated and gitignored.
+- `version.txt` supplies EXE metadata; keep it synced with `APP_VERSION` in code (both are `1.7.18`). `dist/`, `build/`, and `*.spec` are generated and gitignored.
 - System-wide microphone boosting requires a virtual audio cable (README recommends VB-CABLE): system output → `CABLE Input`, app microphone → `CABLE Output`.
 - No test framework, CI, lint, typecheck, pre-commit, or repo-local OpenCode config exists. Verification is manual.
 
@@ -29,4 +29,5 @@
 - Close button and `Esc` hide to tray; quit only via tray menu or the Quit button. A second normal process signals the named show event, bringing the first window forward, then exits silently.
 - UI: Persian is default/RTL, English is LTR. Static strings live in `UI_TEXT` as `(fa, en)` pairs; dynamic slider labels are formatted in `_refresh_dynamic()` and must be updated in both languages. The window title is always `Microphone Booster`; the bilingual header text uses `app_title`. Running state is shown by turning the header title green, not by a status label.
 - Window height auto-hugs content in `_autosize()`; window background and Windows 11 titlebar are pure black. Every card/panel background (including the `Head.TLabel` app title behind text) uses `C_CARD`; keep it uniform, with no gradients or per-section tints. There is no watermark/decorative canvas — don’t re-add glyphs.
+- Updates: `latest_release_info()` returns `{"version", "url"}` from the GitHub API (`assets` entry `Microphone.Booster.exe`), falling back to scraping the releases page plus a `HEAD`/1-byte `GET` check; `url` is `None` when a newer release has no asset, and the dialog then shows `update_no_asset` plus the download-page button instead of install. `App._startup_update_check()` runs once per launch (`after(1500, ...)`) and shows nothing when up to date or offline. Worker threads only push to `_update_queue` (`check_done`/`progress`/`finished`/`startup_info`); `_drain_update_queue()` in `_tick()` is the only place that touches Tk or dialogs — `root.after()` from a worker raises "main thread is not in main loop". Direct install is EXE-only (`_can_self_install()` = `sys.frozen`): download to `<exe>.new`, validate with `looks_like_exe()` (MZ + PE signature), then `installer_script()` runs hidden PowerShell that waits for the app PID, `Move-Item -Force`s the new file over the exe, and starts it; `quit_app()` follows. Closing the dialog sets `_update_cancel`, aborts the download and deletes the `.new`.
 - New comments should be in Persian, matching the existing style; keep them only where behavior is non-obvious.

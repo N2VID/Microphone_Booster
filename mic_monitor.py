@@ -33,7 +33,7 @@ from PIL import Image, ImageDraw
 
 APP_NAME = "Microphone Booster"
 APP_TITLE = "Microphone Booster"
-APP_VERSION = "1.7.14"
+APP_VERSION = "1.7.18"
 
 
 def logical_sides(rtl):
@@ -108,6 +108,15 @@ UI_TEXT = {
     "update_available_version": ("نسخه جدید: {}", "New version: {}"),
     "btn_update_close": ("خروج", "Close"),
     "btn_update_download": ("رفتن به صفحه دانلود", "Go to Download Page"),
+    "btn_update_install": ("دانلود و نصب مستقیم", "Download and Install"),
+    "update_no_asset": ("ورژن جدید موجود است، اما امکان دانلود نیست",
+                        "A new version is available, but it cannot be downloaded"),
+    "downloading_update": ("در حال دانلود آپدیت... {}%", "Downloading update... {}%"),
+    "update_download_done": ("دانلود کامل شد؛ نرم افزار بسته و نسخه جدید باز می‌شود.",
+                             "Download complete; the app will close and restart."),
+    "update_download_error": ("دانلود آپدیت ناموفق بود.", "Update download failed."),
+    "update_install_error": ("نصب خودکار ممکن نشد؛ لطفاً از صفحه دانلود نسخه جدید را بگیرید.",
+                             "Automatic install failed; please use the download page."),
     "update_up_to_date": ("نرم افزار به‌روز است. نسخه فعلی: {}", "You are up to date. Current version: {}"),
     "update_error": ("بررسی آپدیت ناموفق بود.", "Could not check for updates."),
     "close": ("بستن", "Close"),
@@ -289,6 +298,9 @@ def set_startup(enabled):
 _RELEASES_PAGE = "https://github.com/N2VID/Microphone_Booster/releases"
 _LATEST_RELEASE_PAGE = "https://github.com/N2VID/Microphone_Booster/releases/latest"
 _RELEASES_API = "https://api.github.com/repos/N2VID/Microphone_Booster/releases/latest"
+_UPDATE_ASSET_NAME = "Microphone.Booster.exe"
+_UPDATE_DOWNLOAD_URL = ("https://github.com/N2VID/Microphone_Booster/releases/latest/"
+                        "download/" + _UPDATE_ASSET_NAME)
 
 
 def version_key(value):
@@ -318,6 +330,90 @@ def latest_release_version():
     if match:
         return match.group(1)
     raise RuntimeError("release version not found")
+
+
+def update_asset_available():
+    """آیا فایل Microphone.Booster.exe در آخرین ریلیز قابل دانلود است؟"""
+    for method in ("HEAD", "GET"):
+        try:
+            headers = {"User-Agent": APP_NAME}
+            if method == "GET":
+                headers["Range"] = "bytes=0-0"
+            req = urllib.request.Request(_UPDATE_DOWNLOAD_URL, headers=headers,
+                                         method=method)
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                if method == "GET":
+                    resp.read(1)  # فقط یک بایت، نه کل فایل
+                return resp.status in (200, 206)
+        except Exception:
+            log_exc("update_asset_available: %s" % method)
+    return False
+
+
+def looks_like_exe(path):
+    """بررسی سریع MZ و امضای PE تا صفحه خطای HTML به‌جای فایل اجرایی ذخیره نشود"""
+    try:
+        with open(path, "rb") as f:
+            head = f.read(4096)
+        if len(head) < 64 or head[:2] != b"MZ":
+            return False
+        offset = int.from_bytes(head[0x3C:0x40], "little")
+        if offset <= 0 or offset + 4 > len(head):
+            return False
+        return head[offset:offset + 4] == b"PE\0\0"
+    except Exception:
+        log_exc("looks_like_exe")
+        return False
+
+
+def installer_script(target, pid):
+    """اسکریپت PowerShell: انتظار خروج برنامه، جایگزینی EXE و اجرای نسخه جدید"""
+    def q(p):
+        return str(p).replace("'", "''")
+
+    new_path = target + ".new"
+    wd = os.path.dirname(target) or "."
+    return (
+        f"$p = Get-Process -Id {pid} -ErrorAction SilentlyContinue; "
+        "while ($p) { Start-Sleep -Milliseconds 250; "
+        f"$p = Get-Process -Id {pid} -ErrorAction SilentlyContinue }}; "
+        f"$src = '{q(new_path)}'; $dst = '{q(target)}'; "
+        "for ($i = 0; $i -lt 40; $i++) { "
+        "  try { Move-Item -LiteralPath $src -Destination $dst -Force "
+        "-ErrorAction Stop; break } "
+        "  catch { Start-Sleep -Milliseconds 500 } }; "
+        f"Start-Process -FilePath '{q(target)}' -WorkingDirectory '{q(wd)}'"
+    )
+
+
+def latest_release_info():
+    """نسخه آخرین ریلیز و آدرس دانلود مستقیم فایل اجرایی
+
+    خروجی: {"version": "1.7.20", "url": "..." یا None}
+    """
+    try:
+        req = urllib.request.Request(
+            _RELEASES_API,
+            headers={"User-Agent": APP_NAME,
+                     "Accept": "application/vnd.github+json"})
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        tag = str(data.get("tag_name") or data.get("name") or "").strip()
+        version = tag.lstrip("vV")
+        if version:
+            url = None
+            for asset in data.get("assets") or []:
+                if str(asset.get("name", "")).lower() == _UPDATE_ASSET_NAME.lower():
+                    url = asset.get("browser_download_url") or _UPDATE_DOWNLOAD_URL
+                    break
+            return {"version": version, "url": url}
+    except Exception:
+        log_exc("latest_release_info: api")
+
+    # اگر API در دسترس نبود: نسخه از صفحه ریلیزها و بررسی سبک وجود فایل
+    version = latest_release_version()
+    return {"version": version,
+            "url": _UPDATE_DOWNLOAD_URL if update_asset_available() else None}
 
 
 # --------------------------------------------------------------------------
@@ -1043,6 +1139,12 @@ class App:
         self._mirror_pack = []
         self._ready = False  # تا پایان بازیابی تنظیمات، ذخیره‌سازی اسلایدرها انجام نشود
 
+        # وضعیت دانلود و نصب آپدیت
+        self._update_dlg = None
+        self._update_downloading = False
+        self._update_cancel = False
+        self._update_queue = queue.Queue()
+
         self._build_ui()
         self._setup_tray()
         self._restore_cfg()
@@ -1054,6 +1156,8 @@ class App:
             self.hide_to_tray()
         if self.cfg.get("auto_start"):
             self._start_async()
+        # یک‌بار در هر اجرا بررسی آپدیت؛ اگر چیزی نبود هیچ پیامی نمایش داده نمی‌شود
+        self.root.after(1500, self._startup_update_check)
 
     # --------------------------------------------------------------- ترجمه
     def _t(self, key, **fmt):
@@ -1116,6 +1220,10 @@ class App:
         style.configure("TCheckbutton", background=C_CARD, foreground=C_TEXT)
         style.map("TCheckbutton", background=[("active", C_CARD)])
         style.configure("Horizontal.TScale", background=C_CARD, troughcolor="#0c0c0e")
+        # نوار درصد دانلود آپدیت
+        style.configure("Update.Horizontal.TProgressbar", troughcolor="#12141a",
+                        background="#2563eb", bordercolor=C_CARD,
+                        lightcolor="#2563eb", darkcolor="#2563eb", thickness=13)
 
         # کادر انتخاب دستگاه: پس‌زمینه مشکی و فونت سفید
         root.option_add("*TCombobox*Listbox.background", "#000000")
@@ -2361,36 +2469,33 @@ class App:
                          args=(parent, btn), daemon=True).start()
 
     def _check_updates_worker(self, parent, btn):
-        latest = None
+        info = None
         try:
-            latest = latest_release_version()
+            info = latest_release_info()
         except Exception:
             log_exc("_check_updates_worker")
+        # نتیجه از طریق صف به رشته UI می‌رسد (after در ترد امن نیست)
+        self._update_queue.put(("check_done", parent, btn, info))
 
-        def finish():
-            try:
-                if not parent.winfo_exists():
-                    return
-                btn.config(state="normal", text=self._t("btn_check_update"))
-                if latest is None:
-                    messagebox.showerror(self._t("err_title"),
-                                         self._t("update_error"), parent=parent)
-                elif version_key(latest) > version_key(APP_VERSION):
-                    self._show_update_dialog(parent, latest)
-                else:
-                    messagebox.showinfo(
-                        APP_TITLE,
-                        self._t("update_up_to_date").format(APP_VERSION),
-                        parent=parent)
-            except Exception:
-                log_exc("_check_updates_worker: finish")
-
+    def _on_check_done(self, parent, btn, info):
         try:
-            self.root.after(0, finish)
+            if not parent.winfo_exists():
+                return
+            btn.config(state="normal", text=self._t("btn_check_update"))
+            if not info:
+                messagebox.showerror(self._t("err_title"),
+                                     self._t("update_error"), parent=parent)
+            elif version_key(info.get("version", "0")) > version_key(APP_VERSION):
+                self._show_update_dialog(parent, info["version"], info.get("url"))
+            else:
+                messagebox.showinfo(
+                    APP_TITLE,
+                    self._t("update_up_to_date").format(APP_VERSION),
+                    parent=parent)
         except Exception:
-            log_exc("_check_updates_worker: after")
+            log_exc("_on_check_done")
 
-    def _show_update_dialog(self, parent, latest):
+    def _show_update_dialog(self, parent, latest, url=None):
         card = "#1e2024"
         dlg = tk.Toplevel(parent)
         dlg.title(APP_TITLE)
@@ -2398,37 +2503,245 @@ class App:
         dlg.resizable(False, False)
         dlg.transient(parent)
         dlg.grab_set()
+        self._update_dlg = dlg
+        self._update_cancel = False
+        dlg.protocol("WM_DELETE_WINDOW",
+                     lambda: self._close_update_dialog(dlg, parent))
         tk.Label(dlg, text=self._t("update_available"), bg=card, fg="#e5e7eb",
                  font=("Segoe UI", 12, "bold")).pack(padx=28, pady=(18, 4))
         tk.Label(dlg, text=self._t("update_available_version").format(latest),
                  bg=card, fg="#60a5fa",
                  font=("Segoe UI", 11)).pack(padx=28, pady=(0, 14))
+        # نسخه جدید هست ولی فایل اجرایی برای دانلود در ریلیز نیست
+        if not url:
+            tk.Label(dlg, text=self._t("update_no_asset"), bg=card, fg="#f59e0b",
+                     font=("Segoe UI", 10), wraplength=360,
+                     justify="center").pack(padx=28, pady=(0, 12))
+
+        # نوار درصد دانلود؛ تا شروع دانلود مخفی است
+        dlg._upd_bar = ttk.Progressbar(dlg, style="Update.Horizontal.TProgressbar",
+                                       orient="horizontal", length=300,
+                                       maximum=100, value=0)
+        dlg._upd_pct = tk.Label(dlg, text="", bg=card, fg="#9ca3af",
+                                font=("Segoe UI", 9))
+
         row = ttk.Frame(dlg, style="TCard.TFrame")
         row.pack(fill="x", padx=24, pady=(0, 16))
-        btn_download = RoundedButton(row,
-                                     text=self._t("btn_update_download"),
-                                     command=lambda: self._open_download(dlg))
-        btn_close = RoundedButton(row,
-                                  text=self._t("btn_update_close"),
-                                  command=lambda: self._close_update_dialog(dlg, parent))
-        side = max(btn_download.text_width(), btn_close.text_width())
-        btn_download.config(width=side)
-        btn_close.config(width=side)
-        if self.lang == "fa":
-            btn_close.pack(side="left", fill="x", expand=True, padx=(0, 6))
-            btn_download.pack(side="right", fill="x", expand=True, padx=(6, 0))
+        if url and self._can_self_install():
+            dlg._upd_btn = RoundedButton(
+                row, text=self._t("btn_update_install"),
+                command=lambda: self._start_update_download(dlg, url))
         else:
-            btn_download.pack(side="left", fill="x", expand=True, padx=(0, 6))
-            btn_close.pack(side="right", fill="x", expand=True, padx=(6, 0))
+            dlg._upd_btn = RoundedButton(
+                row, text=self._t("btn_update_download"),
+                command=lambda: self._open_download(dlg))
+        dlg._upd_close = RoundedButton(
+            row, text=self._t("btn_update_close"),
+            command=lambda: self._close_update_dialog(dlg, parent))
+        side = max(dlg._upd_btn.text_width(), dlg._upd_close.text_width())
+        dlg._upd_btn.config(width=side)
+        dlg._upd_close.config(width=side)
+        if self.lang == "fa":
+            dlg._upd_close.pack(side="left", fill="x", expand=True, padx=(0, 6))
+            dlg._upd_btn.pack(side="right", fill="x", expand=True, padx=(6, 0))
+        else:
+            dlg._upd_btn.pack(side="left", fill="x", expand=True, padx=(0, 6))
+            dlg._upd_close.pack(side="right", fill="x", expand=True, padx=(6, 0))
+        dlg._upd_row = row
+        # وسط پنجره والد (پنجره اصلی یا پنجره درباره)
+        try:
+            dlg.update_idletasks()
+            self._set_window_icon(dlg)
+            self._apply_dark_titlebar(dlg)
+            pw, ph = parent.winfo_width(), parent.winfo_height()
+            px, py = parent.winfo_rootx(), parent.winfo_rooty()
+            x = max(0, px + (pw - dlg.winfo_reqwidth()) // 2)
+            y = max(0, py + (ph - dlg.winfo_reqheight()) // 2)
+            dlg.geometry("+%d+%d" % (x, y))
+        except Exception:
+            log_exc("_show_update_dialog: position")
+
+    def _can_self_install(self):
+        # جایگزینی فایل فقط وقتی ممکن است که برنامه به صورت EXE اجرا شده باشد
+        return bool(getattr(sys, "frozen", False))
+
+    def _update_target_exe(self):
+        if not self._can_self_install():
+            return None
+        exe = os.path.realpath(sys.executable)
+        return exe if os.path.isfile(exe) else None
+
+    def _start_update_download(self, dlg, url):
+        if self._update_downloading:
+            return
+        target = self._update_target_exe()
+        if not target:
+            messagebox.showerror(self._t("err_title"),
+                                 self._t("update_install_error"), parent=dlg)
+            return
+        self._update_downloading = True
+        self._update_cancel = False
+        dlg._upd_btn.config(state="disabled")
+        dlg._upd_bar["value"] = 0
+        dlg._upd_pct.config(text=self._t("downloading_update").format("…"))
+        dlg._upd_bar.pack(padx=28, pady=(0, 4), before=dlg._upd_row)
+        dlg._upd_pct.pack(padx=28, pady=(0, 10), before=dlg._upd_row)
+        threading.Thread(target=self._download_update_worker,
+                         args=(dlg, url, target), daemon=True).start()
+
+    def _set_update_progress(self, dlg, pct):
+        try:
+            if not dlg.winfo_exists():
+                return
+            dlg._upd_bar["value"] = max(0, pct)
+            dlg._upd_pct.config(
+                text=self._t("downloading_update").format(pct if pct >= 0 else "…"))
+        except Exception:
+            log_exc("_set_update_progress")
+
+    def _download_update_worker(self, dlg, url, target):
+        # دانلود در ترد جدا؛ پیشرفت از طریق صف به رشته UI می‌رسد
+        new_path = target + ".new"
+        ok = False
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": APP_NAME})
+            with urllib.request.urlopen(req, timeout=30) as resp, \
+                    open(new_path, "wb") as f:
+                total = int(resp.headers.get("Content-Length") or 0)
+                got = 0
+                last_pct = -2
+                while True:
+                    if self._update_cancel:
+                        raise RuntimeError("download cancelled")
+                    chunk = resp.read(64 * 1024)
+                    if not chunk:
+                        break
+                    f.write(chunk)
+                    got += len(chunk)
+                    pct = int(got * 100 / total) if total > 0 else -1
+                    if pct != last_pct:
+                        last_pct = pct
+                        self._update_queue.put(("progress", dlg, pct))
+            size = os.path.getsize(new_path)
+            if size < 64 * 1024 or not looks_like_exe(new_path):
+                raise RuntimeError("downloaded file is not a valid exe")
+            ok = True
+            log("update downloaded:", new_path, size)
+        except Exception:
+            log_exc("_download_update_worker")
+            try:
+                os.remove(new_path)
+            except Exception:
+                pass
+        self._update_downloading = False
+        self._update_queue.put(("finished", dlg, target, ok))
+
+    def _update_download_finished(self, dlg, target, ok):
+        try:
+            if not dlg.winfo_exists():
+                return
+            if not ok:
+                dlg._upd_bar["value"] = 0
+                dlg._upd_pct.config(text=self._t("update_download_error"))
+                dlg._upd_btn.config(state="normal")
+                dlg._upd_close.config(state="normal")
+                return
+            dlg._upd_bar["value"] = 100
+            dlg._upd_pct.config(text=self._t("update_download_done"))
+            dlg._upd_close.config(state="disabled")
+            self.root.after(1200, lambda: self._install_update(dlg, target))
+        except Exception:
+            log_exc("_update_download_finished")
+
+    def _install_update(self, dlg, target):
+        # بستن برنامه، جایگزینی فایل و اجرای نسخه جدید
+        try:
+            if not dlg.winfo_exists():
+                # کاربر دیالوگ را بست؛ فایل دانلودشده بی‌استفاده است
+                try:
+                    os.remove(target + ".new")
+                except Exception:
+                    pass
+                return
+        except Exception:
+            return
+        try:
+            self._spawn_installer(target)
+        except Exception:
+            log_exc("_install_update")
+            try:
+                messagebox.showerror(self._t("err_title"),
+                                     self._t("update_install_error"), parent=dlg)
+            except Exception:
+                pass
+            return
+        log("installing update and restarting")
+        self.quit_app()
+
+    def _spawn_installer(self, target):
+        """اجرای اسکریپت کمکی برای جایگزینی EXE بعد از خروج برنامه"""
+        ps = installer_script(target, os.getpid())
+        subprocess.Popen(["powershell", "-NoProfile", "-WindowStyle", "Hidden",
+                          "-Command", ps],
+                         creationflags=subprocess.CREATE_NO_WINDOW,
+                         env=_clean_env())
+
+    def _drain_update_queue(self):
+        # رخدادهای دانلود/بررسی آپدیت از تردهای کارگر؛ فقط در رشته UI اجرا می‌شود
+        try:
+            while True:
+                msg = self._update_queue.get_nowait()
+                kind = msg[0]
+                if kind == "check_done":
+                    self._on_check_done(msg[1], msg[2], msg[3])
+                elif kind == "progress":
+                    self._set_update_progress(msg[1], msg[2])
+                elif kind == "finished":
+                    self._update_download_finished(msg[1], msg[2], msg[3])
+                elif kind == "startup_info":
+                    self._on_startup_update_info(msg[1])
+        except queue.Empty:
+            pass
+        except Exception:
+            log_exc("_drain_update_queue")
+
+    def _on_startup_update_info(self, info):
+        try:
+            if not info:
+                return
+            if version_key(info.get("version", "0")) <= version_key(APP_VERSION):
+                return
+            if self._update_dlg is not None and self._update_dlg.winfo_exists():
+                return
+            if not self.root.winfo_ismapped():
+                self.show_window()
+            self._show_update_dialog(self.root, info["version"], info.get("url"))
+        except Exception:
+            log_exc("_on_startup_update_info")
+
+    def _startup_update_check(self):
+        # یک‌بار در هر اجرا؛ اگر آپدیتی نبود هیچ پیامی نمایش داده نمی‌شود
+        def worker():
+            info = None
+            try:
+                info = latest_release_info()
+            except Exception:
+                log_exc("_startup_update_check")
+            self._update_queue.put(("startup_info", info))
+
+        threading.Thread(target=worker, daemon=True).start()
 
     def _close_update_dialog(self, dlg, parent):
         # بستن فقط همین دیالوگ آپدیت و برگرداندن grab به پنجره درباره
+        self._update_cancel = True
+        if self._update_dlg is dlg:
+            self._update_dlg = None
         try:
             dlg.destroy()
         except Exception:
             log_exc("_close_update_dialog")
         try:
-            if parent.winfo_exists():
+            if parent is not self.root and parent.winfo_exists():
                 parent.grab_set()
         except Exception:
             pass
@@ -2515,6 +2828,7 @@ class App:
                                                0, 0, mouse=msg[1])
             except queue.Empty:
                 pass
+            self._drain_update_queue()
             # نشانگر سطح صدا
             if getattr(self, "meter_cv", None) and self.meter_cv.winfo_exists():
                 w = self.meter_cv.winfo_width()
